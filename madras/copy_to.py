@@ -52,7 +52,7 @@ _DEFAULT_ENC_FOR_MST = {
 
 
 def _infer_mst_type(dtype_str, is_bytes=False):
-    if dtype_str == "object" or dtype_str.startswith("string"):
+    if dtype_str in ("object", "str") or dtype_str.startswith("string"):  # pandas 3: str
         return MST_BIN if is_bytes else MST_TEXT
     mst_type = _NUMPY_DTYPE_TO_MST.get(dtype_str)
     if mst_type is None:
