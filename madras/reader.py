@@ -18,8 +18,10 @@ _ENC_DESC = {
     't': "trie", 'T': "trie_index",
     's': "trie_sint",  # NOTE: collides with 's'=store in the source comment; verify against your build
     'u': "key",
-    'v': "vint", 'p': "bitpack",
-    'h': "clawstropy", 'H': "clawstropy_index",
+    'v': "vint", 'V': "vint_index", 'p': "bitpack", 'P': "bitpack_index",
+    'h': "clawstropy", 'H': "clawstropy_index", 'w': "words", 'W': "words_index",
+    'n': "ngram", 'N': "ngram_index", 'e': "bite_point", 'E': "bite_point_index",
+    'f': "bite_classic", 'F': "bite_classic_index",
 }
 
 

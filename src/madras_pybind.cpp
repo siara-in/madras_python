@@ -207,7 +207,7 @@ public:
 
         static_table_map *table_map = stm_.get();
         bool is_col_trie = false;
-        if (col_idx >= stm_->get_pk_col_count() && col_enc == 'T') {
+        if (col_idx >= stm_->get_pk_col_count() && stm_->has_value_trie(col_idx)) {  // T, H, P, V
             table_map = stm_->get_col_table_map(col_idx);
             if (!table_map) {
                 throw std::runtime_error(
@@ -224,7 +224,7 @@ public:
             if (ctm + 1 > max_len) max_len = ctm + 1;
         }
 
-        if (col_enc == 'W') {
+        if (col_enc == 'W' || col_enc == 'E' || col_enc == 'N' || col_enc == 'F') {  // word indexes
             std::vector<uintxx_t> word_positions(value.size() + 1);
             splitter_result sr = get_dflt_word_splitter().split_into_words(
                 (const uint8_t *) value.data(), value.size(), UINT32_MAX, word_positions.data());
@@ -236,7 +236,7 @@ public:
             for (size_t i = 0; i < sr.word_count; i++) {
                 const char *word = value.data() + word_positions[i];
                 size_t wlen = word_positions[i + 1] - word_positions[i];
-                stm_->shortlist_word_records(col_idx, word, wlen, cb, &ctx);
+                stm_->get_value_retriever(col_idx)->list_rows_containing_word(word, wlen, false, false, cb, &ctx);
             }
             if (sr.word_count > 1) {
                 std::sort(row_ids.begin(), row_ids.end());

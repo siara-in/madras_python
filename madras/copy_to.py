@@ -46,7 +46,7 @@ _DEFAULT_ENC_FOR_MST = {
     MST_DATE: 'v', MST_TIME: 'v', MST_TIME_TZ: 'v',
     MST_TIMESTAMP: 'v', MST_TIMESTAMP_TZ: 'v',
     MST_TIMESTAMP_MS: 'v', MST_TIMESTAMP_NS: 'v', MST_TIMESTAMP_SEC: 'v',
-    MST_TEXT: 't',   # plain trie encoding by default; pass encodings={'col': 'H'} for word search
+    MST_TEXT: 't',   # plain trie encoding by default; pass encodings={'col': 'W'} for word search
     MST_BIN: 'v',
 }
 
@@ -80,7 +80,7 @@ def _infer_columns(df, pk_columns, encodings, word_index):
         if name in encodings:
             spec.enc = encodings[name]
         elif name in word_index:
-            spec.enc = 'H'  # word/phrase-search encoding
+            spec.enc = 'W'  # word/phrase-search encoding
         elif name in pk_columns or mst_type == MST_TEXT:
             spec.enc = 't'  # trie-indexed by default for PK/text columns, enabling exact-match lookup
         else:
@@ -102,10 +102,10 @@ def copy_from(source, dest_path, table_name=None, pk_columns=None,
     pk_columns: ordered list of column names forming the primary key --
         moved to the front of column order (PK-columns-first convention).
     encodings: optional dict {column_name: encoding_char} overriding the
-        default encoding choice per column (e.g. {'name': 'H'} for
+        default encoding choice per column (e.g. {'name': 'W'} for
         word-search on a text column).
-    word_index: convenience list of column names to encode with 'H'
-        (word/phrase search) -- equivalent to encodings={name: 'H', ...}.
+    word_index: convenience list of column names to encode with 'W'
+        (word/phrase search) -- equivalent to encodings={name: 'W', ...}.
     """
     df = _coerce_to_dataframe(source)
 
