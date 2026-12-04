@@ -261,32 +261,14 @@ public:
                 row_ids.swap(verified);
             }
         } else {
-            std::vector<uint8_t> key(max_len);
-            uint32_t key_len = 0;
-            ConvertValueToKey(value, data_type, key.data(), key_len);
-
-            iter_ctx it_ctx;
-            it_ctx.init(table_map->get_max_key_len(), table_map->get_max_level());
-            std::vector<uint8_t> out_key_buf(max_len);
-            table_map->find_first(key.data(), key_len, it_ctx, true);
-            int out_key_len = table_map->next(it_ctx, out_key_buf.data());
-            while (out_key_len != -2) {
-                if ((uint32_t) out_key_len == key_len &&
-                    memcmp(out_key_buf.data(), key.data(), key_len) == 0) {
-                    uintxx_t row_id = table_map->leaf_rank1(it_ctx.node_path[it_ctx.cur_idx]);
-                    if (is_col_trie) {
-                        struct row_collect_ctx { std::vector<uint64_t> *ids; } rcc { &row_ids };
-                        auto cb = [](void *c, uintxx_t rid) -> bool {
-                            ((row_collect_ctx *) c)->ids->push_back(rid);
-                            return false;
-                        };
-                        static_table_map::emit_rev_rids(table_map, row_id, cb, &rcc);
-                    } else {
-                        row_ids.push_back(row_id);
-                    }
-                    out_key_len = table_map->next(it_ctx, out_key_buf.data());
-                } else break;
-            }
+            single_value key;
+            LiteralToValue(value, data_type, key);
+            struct row_collect_ctx { std::vector<uint64_t> *ids; } rcc { &row_ids };
+            auto cb = [](void *c, uintxx_t rid) -> bool {
+                ((row_collect_ctx *) c)->ids->push_back(rid);
+                return false;
+            };
+            stm_->lookup_index(is_col_trie ? col_idx : static_table_map::KEY_INDEX, &key.value, 1, cb, &rcc);
         }
         return row_ids;
     }
