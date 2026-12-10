@@ -1,29 +1,14 @@
 // madras_builder_pybind.cpp
 //
-// Write path ("COPY TO": Python -> .mdsi), built against the REAL
-// madras::dv1::builder / ColumnarTableBuilder API confirmed from
-// madras_duckdb_copyto.cpp and data_ingestion.hpp:
+// Write path ("COPY TO": Python -> .mdsi) through madras::dv1::mdsi_writer:
 //
-//   madras::dv1::builder(filename, names_csv, col_count,
-//                         dt_codes_cstr, enc_codes_cstr, "0", 0, pk_col_count)
-//   builder->get_col_table_bldr() -> ColumnarTableBuilder*
-//   col_tbl_bldr->append_vector(col_idx, data_ptr, validity_bitmap_ptr, count)
-//     -- for DB_INT32/DB_DATE:      data_ptr -> contiguous int32_t[count]
-//     -- for DB_INT64/DB_TIME/etc:  data_ptr -> contiguous int64_t[count]
-//     -- for DB_DOUBLE:              data_ptr -> contiguous double[count]
-//     -- for DB_TEXT/DB_BLOB:        data_ptr -> contiguous db_string_t[count]
-//        (per data_ingestion.hpp's column_storage::append_value, which casts
-//        data to `const db_string_t *` and calls s[i].data()/s[i].length())
-//   builder->insert_record(col_vals.data(), valids.data(), row, false)   [PK tables only]
-//   builder->build_and_write_all()
-//
-// TEXT/BLOB columns: db_string_t's exact internal layout wasn't shown, but
-// its constructor pattern `db_string_t(const char *data, length)` is used
-// consistently elsewhere in data_ingestion.hpp, so this file constructs
-// db_string_t instances via that public constructor rather than replicating
-// its layout -- no guessing required. If db_string_t turns out to need a
-// different constructor signature, that will show as a compile error here,
-// not a silent data-corruption bug.
+//   mdsi_writer(filename, mdsi_schema, mdsi_writer_opts)
+//   writer->append_column_data(col_idx, data_ptr, validity_bitmap_ptr, count)
+//     -- for MST_INT / MST_DATE:   data_ptr -> contiguous int32_t[count]
+//     -- for BIGINT / time types:  data_ptr -> contiguous int64_t[count]
+//     -- for DECV / DEC0..9:       data_ptr -> contiguous double[count]
+//     -- for TEXT / BIN:           data_ptr -> contiguous db_string_t[count]
+//   writer->finish()  (primary keys composed from the key columns)
 
 #include <pybind11/pybind11.h>
 #include <pybind11/stl.h>
@@ -35,6 +20,7 @@
 
 #include "madras/dv1/common.hpp"
 #include "madras/dv1/builder/madras_builder.hpp"
+#include "madras/dv1/builder/mdsi_writer.hpp"
 
 typedef int64_t idx_t;
 
@@ -97,11 +83,15 @@ public:
         enc_codes_.push_back('\0');
         pk_col_count_ = pk_count;
 
-        bldr_ = std::unique_ptr<madras::dv1::builder>(
-          new madras::dv1::builder(
-            dest_path_.c_str(), names_csv.c_str(), (int) col_count_,
-            dt_codes_.data(), enc_codes_.data(), "0", 0, pk_col_count_));
-        bldr_->set_print_enabled(false);
+        madras::dv1::mdsi_schema schema;
+        schema.column_names = names_csv;
+        schema.types = std::string(dt_codes_.data());
+        schema.encodings = std::string(enc_codes_.data());
+        schema.configs = "0";  // as before: the first column's level, the rest the builder's default
+        schema.pk_col_count = pk_col_count_;
+        writer_.reset(new madras::dv1::mdsi_writer(dest_path_.c_str(), schema, madras::dv1::mdsi_writer_opts()));
+        if (writer_->is_failed())
+            throw std::runtime_error("could not create " + dest_path_);
     }
 
     // Appends one full column's worth of numeric data in one call. `values`
@@ -116,21 +106,17 @@ public:
         }
         char dt = dt_codes_[col_idx];
         auto validity = BuildValidityBitmap(is_null);
-        auto *col_tbl_bldr = bldr_->get_col_table_bldr();
         uint64_t count = (uint64_t) values.shape(0);
 
         if (dt == MST_INT || dt == MST_DATE) {
             auto arr = values.cast<py::array_t<int32_t>>();
-            col_tbl_bldr->append_vector((size_t) col_idx, (void *) arr.data(),
-                                         (uint64_t *) validity.data(), count);
+            writer_->append_column_data((size_t) col_idx, arr.data(), (const uint64_t *) validity.data(), count);
         } else if (dt == MST_BIGINT || (dt >= MST_TIME && dt <= MST_TIMESTAMP_SEC)) {
             auto arr = values.cast<py::array_t<int64_t>>();
-            col_tbl_bldr->append_vector((size_t) col_idx, (void *) arr.data(),
-                                         (uint64_t *) validity.data(), count);
+            writer_->append_column_data((size_t) col_idx, arr.data(), (const uint64_t *) validity.data(), count);
         } else if (dt == MST_DECV || (dt >= MST_DEC0 && dt <= MST_DEC9)) {
             auto arr = values.cast<py::array_t<double>>();
-            col_tbl_bldr->append_vector((size_t) col_idx, (void *) arr.data(),
-                                         (uint64_t *) validity.data(), count);
+            writer_->append_column_data((size_t) col_idx, arr.data(), (const uint64_t *) validity.data(), count);
         } else {
             throw std::runtime_error(
                 "append_numeric_column called for a non-numeric dt code -- "
@@ -142,9 +128,7 @@ public:
     // Appends one full TEXT/BIN column. `values` is a list of str/bytes/None
     // (None = NULL), one entry per row. Builds a contiguous db_string_t[]
     // array via db_string_t's (const char*, length) constructor and calls
-    // append_vector the same way append_row/append_vector expects for
-    // DB_TEXT/DB_BLOB columns (see column_storage::append_value in
-    // data_ingestion.hpp).
+    // append_column_data as the writer takes TEXT / BIN columns.
     void append_text_column(uint32_t col_idx, py::list values) {
         if ((size_t) col_idx >= col_count_) {
             throw std::runtime_error("append_text_column: column index out of range");
@@ -160,7 +144,7 @@ public:
         // Owns the actual byte data for the lifetime of this call; db_string_t
         // is assumed to be a non-owning view (per its usage pattern elsewhere
         // in data_ingestion.hpp), so these std::strings must outlive the
-        // append_vector call below, which is synchronous/blocking, so a
+        // append_column_data call below, which is synchronous/blocking, so a
         // local vector is sufficient.
         std::vector<std::string> owned(n);
         std::vector<db_string_t> views;
@@ -186,35 +170,13 @@ public:
         }
 
         auto validity = BuildValidityBitmap(is_null);
-        auto *col_tbl_bldr = bldr_->get_col_table_bldr();
-        col_tbl_bldr->append_vector((size_t) col_idx, (void *) views.data(),
-                                     (uint64_t *) validity.data(), (uint64_t) n);
+        writer_->append_column_data((size_t) col_idx, views.data(), (const uint64_t *) validity.data(), n);
         row_count_ = n;
     }
 
-    // Builds primary-key index entries for all rows appended so far. Only
-    // meaningful/needed when pk_col_count > 0 -- mirrors the DuckDB
-    // extension's per-chunk insert_record loop, but done once over the full
-    // appended row range instead of per-chunk.
-    void index_pk_rows() {
-        if (pk_col_count_ == 0) return;
-        auto *col_tbl_bldr = bldr_->get_col_table_bldr();
-        uintxx_t rec_count = col_tbl_bldr->get_record_count();
-        std::vector<madras::dv1::col_value> col_vals(col_count_);
-        std::vector<uint8_t> valids(col_count_);
-        for (uintxx_t row = 0; row < rec_count; row++) {
-            for (size_t c = 0; c < col_count_; c++) {
-                madras::dv1::column_storage *col = col_tbl_bldr->get_data(c);
-                col_vals[c] = col->get_col_value(row);
-                valids[c] = (*col->get_null_bv())[row] ? 0 : 1;
-            }
-            bldr_->insert_record(col_vals.data(), valids.data(), row, false);
-        }
-    }
-
     void finish() {
-        if (pk_col_count_ > 0) index_pk_rows();
-        bldr_->build_and_write_all();
+        if (!writer_->finish())
+            throw std::runtime_error("writing " + dest_path_ + " failed (see the output above)");
     }
 
 private:
@@ -225,7 +187,7 @@ private:
     size_t col_count_ = 0;
     uint16_t pk_col_count_ = 0;
     uint64_t row_count_ = 0;
-    std::unique_ptr<madras::dv1::builder> bldr_;
+    std::unique_ptr<madras::dv1::mdsi_writer> writer_;
 };
 
 PYBIND11_MODULE(_madras_builder_native, m) {
