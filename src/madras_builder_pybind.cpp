@@ -37,6 +37,7 @@ struct ColumnSpec {
     char dt;         // MST_* type char (e.g. MST_INT, MST_BIGINT, MST_DECV, MST_TEXT, MST_DATE, ...)
     char enc;         // MSE_* / shorthand encoding char (e.g. 'v','p','t','h','W', or 'a' for auto)
     bool is_pk = false;
+    char flags = COL_FLAG_DFLT;  // options of the encoding, a hex digit (COL_FLAG_*)
 };
 
 /* ---------------------------------------------------------
@@ -70,12 +71,17 @@ public:
         col_count_ = columns.size();
         uint16_t pk_count = 0;
 
+        madras::dv1::mdsi_schema schema;
         std::string names_csv = table_name;
         for (auto &c : columns) {
             names_csv += ",";
             names_csv += c.name;
             dt_codes_.push_back(c.dt);
             enc_codes_.push_back(c.enc);
+            schema.flags += c.flags;
+            const char *flags_error = encoding_rules::flags_error_of(c.flags, c.enc, dt_codes_.size() == 1 ? '0' : 'a', c.dt, c.is_pk);
+            if (flags_error != nullptr)
+                throw std::invalid_argument("column " + c.name + ", encoding " + c.enc + ": " + flags_error);
             col_names_.push_back(c.name);
             if (c.is_pk) pk_count++;
         }
@@ -83,7 +89,6 @@ public:
         enc_codes_.push_back('\0');
         pk_col_count_ = pk_count;
 
-        madras::dv1::mdsi_schema schema;
         schema.column_names = names_csv;
         schema.types = std::string(dt_codes_.data());
         schema.encodings = std::string(enc_codes_.data());
@@ -198,7 +203,8 @@ PYBIND11_MODULE(_madras_builder_native, m) {
         .def_readwrite("name", &ColumnSpec::name)
         .def_readwrite("dt", &ColumnSpec::dt)
         .def_readwrite("enc", &ColumnSpec::enc)
-        .def_readwrite("is_pk", &ColumnSpec::is_pk);
+        .def_readwrite("is_pk", &ColumnSpec::is_pk)
+        .def_readwrite("flags", &ColumnSpec::flags);
 
     py::class_<MadrasBuilder>(m, "MadrasBuilder")
         .def(py::init<const std::string &, const std::string &, const std::vector<ColumnSpec> &>(),

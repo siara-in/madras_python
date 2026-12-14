@@ -60,9 +60,10 @@ def _infer_mst_type(dtype_str, is_bytes=False):
     return mst_type
 
 
-def _infer_columns(df, pk_columns, encodings, word_index):
+def _infer_columns(df, pk_columns, encodings, word_index, flags):
     pk_columns = pk_columns or []
     encodings = encodings or {}
+    flags = flags or {}
     word_index = set(word_index or [])
 
     specs = []
@@ -86,12 +87,14 @@ def _infer_columns(df, pk_columns, encodings, word_index):
         else:
             spec.enc = _DEFAULT_ENC_FOR_MST.get(mst_type, 'v')
         spec.is_pk = name in pk_columns
+        if name in flags:
+            spec.flags = format(flags[name], 'x')
         specs.append(spec)
     return specs
 
 
 def copy_from(source, dest_path, table_name=None, pk_columns=None,
-              encodings=None, word_index=None):
+              encodings=None, word_index=None, flags=None):
     """
     Write a pandas DataFrame to a new .mdsi file.
 
@@ -106,6 +109,11 @@ def copy_from(source, dest_path, table_name=None, pk_columns=None,
         word-search on a text column).
     word_index: convenience list of column names to encode with 'W'
         (word/phrase search) -- equivalent to encodings={name: 'W', ...}.
+    flags: optional dict {column_name: int} of options of the column's
+        encoding. For 'e' and 'E': 1 adds a 2-gram index, which makes LIKE
+        skip blocks that cannot match, 2 adds zone extras, which make the
+        column smaller (not for 'e' in the first column), 3 both, 0 neither.
+        Columns not given keep their encoding's own choice.
     """
     df = _coerce_to_dataframe(source)
 
@@ -118,7 +126,7 @@ def copy_from(source, dest_path, table_name=None, pk_columns=None,
         remaining = [c for c in df.columns if c not in pk_columns]
         df = df[list(pk_columns) + remaining]
 
-    columns = _infer_columns(df, pk_columns, encodings, word_index)
+    columns = _infer_columns(df, pk_columns, encodings, word_index, flags)
     builder = MadrasBuilder(dest_path, table_name, columns)
 
     for idx, (col_name, spec) in enumerate(zip(df.columns, columns)):
